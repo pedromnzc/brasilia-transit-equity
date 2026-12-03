@@ -1,0 +1,311 @@
+---
+title: "Sincronização do Transporte Coletivo de Brasília"
+subtitle: "Resultados do Projeto Integrador II"
+author:
+  - name: "Pedro Muniz Cherulli"
+    affiliations: "UniCEUB - Universidade de Brasília"
+  - name: "Sofia de Carvalho Raimundo"
+    affiliations: "UniCEUB - Universidade de Brasília"
+  - name: "Rafael Rosa Alves"
+    affiliations: "UniCEUB - Universidade de Brasília"
+  - name: "Rodrigo Lucas Alves"
+    affiliations: "UniCEUB - Universidade de Brasília"
+date: today
+date-format: long
+execute:
+  echo: false
+---
+
+```{r}
+#| include: false
+
+# Figuras, tabelas e números saem do scripts/kuramoto/kuramoto.qmd:
+# renderize ele antes desta apresentação.
+raiz <- here::here()
+
+ler_csv <- function(nome) {
+  read.csv(file.path(raiz, "outputs/tables", nome),
+           colClasses = "character", check.names = FALSE, fileEncoding = "UTF-8")
+}
+
+v <- with(ler_csv("valores-texto.csv"), setNames(valor, nome))
+```
+
+# O problema
+
+## Esperar 40 minutos e ver três ônibus chegarem juntos {.smaller}
+
+::: {.incremental}
+- Fenômeno conhecido como ***bus bunching***: ônibus da mesma linha passam agrupados
+- O espaçamento regular é **instável**: o ônibus atrasado encontra mais gente no ponto e atrasa ainda mais [@newell1964]
+- A espera média depende da **regularidade**, não só do número de ônibus [@osuna1972]
+- O agrupamento pode ser descrito como **sincronização**, no quadro do modelo de Kuramoto [@saw2019bus]
+:::
+
+::: {.notes}
+Retomar o pitch: a mesma experiência cotidiana, agora medida com dados reais de Brasília.
+:::
+
+## Pergunta de pesquisa
+
+> Como a dinâmica de **sincronização dos ônibus** se manifesta nas linhas do Distrito Federal
+> e o que ela revela sobre a **regularidade do serviço** oferecido aos passageiros?
+
+<br>
+
+::: {.incremental}
+- **Dentro de cada linha:** quando os ônibus se agrupam ao longo do dia?
+- **Entre linhas:** linhas que dividem um corredor passam juntas?
+:::
+
+# Dados
+
+## Posições de GPS da frota {.smaller}
+
+:::: {.columns}
+
+::: {.column width="55%"}
+::: {.incremental}
+- Pedido à **SEMOB-DF** pela Lei de Acesso à Informação [@brasil2011]
+- **`r v[["n_linhas"]]` linhas**, escolhidas em pares que convergem para o mesmo corredor
+- 14 dias sem feriados, recesso, greves ou eleições
+- O GTFS e o dicionário de dados, também pedidos, **não foram enviados**
+:::
+:::
+
+::: {.column width="45%"}
+<br>
+
+::: {style="font-size: 1.3em; text-align: center;"}
+**`r v[["registros"]]`** registros
+
+17 a 31 de agosto de 2026
+
+uma posição a cada **~30 s**
+:::
+:::
+
+::::
+
+::: {.notes}
+Fonte dos dados: SEMOB-DF, protocolo LAI-025010/2026.
+:::
+
+## Rede no formato GTFS
+
+::: {.incremental}
+- Sem GTFS oficial, a rede foi montada a partir do **GeoServer público** da SEMOB-DF [@semob2026geoserver]
+- Traçados, paradas e horários programados viraram os arquivos do GTFS [@gtfs]
+- **Paradas:** associadas à linha quando a até 30 m do traçado
+- **Terminais:** pontas dos traçados; a Rodoviária é comum a oito das nove linhas
+- **Limitação:** o GeoServer só tem a versão vigente; 4 das 9 linhas mudaram depois de agosto
+:::
+
+# Tratamento
+
+## Ônibus na garagem também transmitem
+
+::: {.incremental}
+- Faixa de **100 m** em volta do traçado oficial de cada linha
+- Mantidas só as posições dentro da faixa da **própria linha**
+- **`r v[["removidos"]]`** dos `r v[["registros"]]` registros estavam fora da rota
+- Restaram **`r v[["mantidos"]]`** registros
+- Maior remoção nas circulares do Plano Piloto e no par da EPNB: um terço ou mais
+:::
+
+::: {.notes}
+O GPS continua transmitindo com o veículo na garagem.
+Nas linhas com itinerário alterado depois de agosto, parte do que foi removido
+pode ser o itinerário antigo.
+:::
+
+## Traçado das linhas {.smaller}
+
+:::: {.columns}
+
+::: {.column width="58%"}
+![](../outputs/figures/fig-tracados.png)
+:::
+
+::: {.column width="42%"}
+::: {.incremental}
+- **BRT Sul:** 2201 e 2301
+- **EPTG:** 0.385 e 0.306
+- **EPNB:** 373.2 e 0.809
+- **Plano Piloto:** circulares 106.2, 0.114 e 0.116
+- Regiões a **25 km ou mais** da Rodoviária convergem para os **mesmos eixos**
+:::
+:::
+
+::::
+
+# Kuramoto nos dados
+
+## Da posição ao ângulo {.smaller}
+
+$$
+\theta = 2\pi \, \frac{s_{ciclo}}{L_{ciclo}}
+$$
+
+::: {.incremental}
+- A **fase** é onde o ônibus está no ciclo, como o ponteiro de um relógio
+- **Circulares:** o ciclo é a própria volta
+- **Ida e volta:** 0 no terminal, $\approx \pi$ na Rodoviária, $2\pi$ de volta à origem
+- O campo `sentido` do GPS segue a convenção **inversa** à do GTFS
+- **`r v[["registros_fase"]]`** registros receberam uma fase
+:::
+
+## Extensão do ciclo de cada linha {.smaller}
+
+```{r}
+knitr::kable(ler_csv("tbl-ciclos.csv"), align = "llrrrr")
+```
+
+## Parâmetro de ordem
+
+$$
+r = \left|\frac{1}{N}\sum_{j=1}^{N} e^{i\theta_j}\right|
+$$
+
+:::: {.columns}
+
+::: {.column width="50%"}
+- Cada ônibus é uma **seta** apontando para a sua fase
+- $r \approx 0$: ônibus **espalhados**
+- $r \approx 1$: ônibus **agrupados**
+:::
+
+::: {.column width="50%"}
+- Com poucos ônibus, o acaso já dá $r$ alto
+- Referência: $N$ ônibus **ao acaso**, $\sqrt{\pi / 4N}$
+- Medido a cada **2 minutos**
+:::
+
+::::
+
+## Agrupamento ao longo do dia
+
+![](../outputs/figures/fig-ordem.png){fig-align="center" height="560"}
+
+## O que o parâmetro de ordem mostra
+
+::: {.incremental}
+- Na maior parte do dia, $r$ fica **abaixo do acaso**: a programação mantém os ônibus espaçados
+- As expressas **2201 e 2301** se destacam nos picos, com $r$ perto de 0,1
+- O agrupamento aparece em **momentos específicos**: início da operação, pico da tarde da 2301, fim da tarde da 106.2
+- Em **`r v[["r_acima"]]`** das `r v[["r_medicoes"]]` medições, $r$ superou o acaso
+:::
+
+::: {.notes}
+Coerente com Newell e Potts e com Saw et al.: o bunching surge e se desfaz
+conforme as condições de operação.
+:::
+
+# Entre linhas: o corredor da EPNB
+
+## Quando duas linhas viram uma só
+
+::: {.incremental}
+- No trecho compartilhado, para quem vai ao Plano Piloto, **tanto faz** a linha
+- O ideal é que as linhas se **intercalem**
+- Se passam **juntas**, o passageiro vê dois ônibus em sequência e depois espera mais
+- No modelo: duas populações de osciladores que **se sincronizam entre si** [@vismara2022]
+:::
+
+::: {.notes}
+No pitch dissemos que sincronizar linhas é bom nas baldeações.
+Num tronco com o mesmo destino é o contrário: queremos as linhas intercaladas.
+:::
+
+## O tronco da 373.2 e da 0.809
+
+:::: {.columns}
+
+::: {.column width="60%"}
+![](../outputs/figures/fig-epnb-tronco.png)
+:::
+
+::: {.column width="40%"}
+::: {.incremental}
+- **`r v[["tronco_ida"]]` km** na ida e **`r v[["tronco_volta"]]` km** na volta
+- **`r v[["n_pontos"]]` pontos de controle**, a cada 2 km
+- **Sobreposto:** ônibus da outra linha a menos de **2 minutos**
+- **Referência:** horários da 0.809 deslocados de −30 a +30 min
+:::
+:::
+
+::::
+
+## Mais sobreposição que o acaso
+
+```{r}
+knitr::kable(ler_csv("tbl-sobreposicao.csv"), align = "lrrr")
+```
+
+::: {.incremental}
+- **Ida:** `r v[["sob_ida"]]` contra `r v[["ref_ida"]]` esperados, **`r v[["razao_ida"]]` vez** a referência
+- **Volta:** `r v[["sob_volta"]]` contra `r v[["ref_volta"]]`, **`r v[["razao_volta"]]` vez**
+- Na ida, cresce ao longo do tronco: de **`r v[["sob_inicio"]]`** para **`r v[["sob_fim"]]`**
+:::
+
+## Sobreposição ao longo do dia
+
+![](../outputs/figures/fig-sobreposicao-hora.png){fig-align="center" height="330"}
+
+::: {.incremental}
+- **Ida:** acima do esperado do pico da manhã até o início da tarde
+- **Volta:** às 16 h, quase **o dobro** do esperado
+:::
+
+::: {.notes}
+A sobreposição é maior justamente no sentido e no horário de maior demanda.
+:::
+
+# Conclusão
+
+## O que aprendemos
+
+::: {.incremental}
+- Boa parte do esforço foi **preparar os dados**: GTFS reconstruído e `r v[["removidos"]]` dos registros fora da rota
+- **Dentro de cada linha**, os ônibus são em geral mais bem espaçados que o acaso
+- **Entre linhas**, a 373.2 e a 0.809 passam juntas mais do que a coincidência explica
+- **Coordenar os horários de partida** pode reduzir a espera **sem aumentar a frota**
+:::
+
+## Limitações
+
+::: {.incremental}
+- O GeoServer só tem os itinerários **vigentes**
+- O GPS não identifica a **viagem** nem os **passageiros**
+- **Poucos ônibus** por linha: por isso tudo é comparado com uma referência
+- A análise entre linhas foi feita para **um único par**
+:::
+
+## Próximas etapas para o PI III
+
+:::: {.columns}
+
+::: {.column width="33%"}
+**Forma urbana**
+
+Imagens de satélite e uso do solo, à luz de Holanda [@holanda2002; @holanda2020]
+:::
+
+::: {.column width="33%"}
+**População**
+
+Censo 2022, PDAD e Acesso a Oportunidades: **quem paga** a espera
+:::
+
+::: {.column width="33%"}
+**Sincronização**
+
+Outros pares de linhas, **calibrar** $\omega$ e $K$ e **simular** intervenções
+:::
+
+::::
+
+## Referências {.smaller .scrollable}
+
+::: {#refs}
+:::
