@@ -1,13 +1,6 @@
-@legislation{lgpd2018,
-  title         = {Lei nº 13.709, de 14 de agosto de 2018},
-  shorttitle    = {Lei Geral de Proteção de Dados Pessoais (LGPD)},
-  author        = {{Brasil}},
-  year          = {2018},
-  month         = {aug},
-  day           = {14},
-  journal       = {Diário Oficial da União},
-  url           = {https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm}
-}
+% ---------------------------------------------------------------------------
+% Sincronização e agrupamento de ônibus
+% ---------------------------------------------------------------------------
 
 @book{kuramoto1984,
   author    = {Kuramoto, Yoshiki},
@@ -25,6 +18,25 @@
   number  = {1--4},
   pages   = {1--20},
   year    = {2000}
+}
+
+@article{newell1964,
+  author  = {Newell, G. F. and Potts, R. B.},
+  title   = {Maintaining a bus schedule},
+  journal = {Proceedings of the 2nd Australian Road Research Board Conference},
+  volume  = {2},
+  pages   = {388--393},
+  year    = {1964}
+}
+
+@article{osuna1972,
+  author  = {Osuna, E. E. and Newell, G. F.},
+  title   = {Control strategies for an idealized public transportation system},
+  journal = {Transportation Science},
+  volume  = {6},
+  number  = {1},
+  pages   = {52--72},
+  year    = {1972}
 }
 
 @article{saw2019bus,
@@ -46,13 +58,9 @@
   doi     = {10.1155/2022/8996439}
 }
 
-@book{hillier1984,
-  author    = {Hillier, Bill and Hanson, Julienne},
-  title     = {The Social Logic of Space},
-  publisher = {Cambridge University Press},
-  address   = {Cambridge},
-  year      = {1984}
-}
+% ---------------------------------------------------------------------------
+% Forma urbana de Brasília
+% ---------------------------------------------------------------------------
 
 @book{holanda2002,
   author    = {Holanda, Frederico de},
@@ -71,11 +79,37 @@
   year    = {2020}
 }
 
-@book{pereira2023,
-  author    = {Pereira, Rafael H. M. and Herszenhut, Daniel},
-  title     = {Introdução à acessibilidade urbana: um guia prático em {R}},
-  publisher = {Ipea},
-  address   = {Rio de Janeiro},
-  year      = {2023},
-  doi       = {10.38116/9786556350547}
+% ---------------------------------------------------------------------------
+% Dados e legislação
+% ---------------------------------------------------------------------------
+
+@legislation{brasil2011,
+  author  = {{Brasil}},
+  title   = {Lei nº 12.527, de 18 de novembro de 2011: regula o acesso a informações previsto no inciso {XXXIII} do art. 5º, no inciso {II} do § 3º do art. 37 e no § 2º do art. 216 da {Constituição Federal}},
+  journal = {Diário Oficial da União},
+  year    = {2011},
+  url     = {https://www.planalto.gov.br/ccivil_03/_ato2011-2014/2011/lei/l12527.htm}
+}
+
+@misc{semob2026gps,
+  author = {{SEMOB-DF}},
+  title  = {Posições de {GPS} da frota das linhas 2201, 2301, 0.385, 0.306, 373.2, 0.809, 106.2, 0.114 e 0.116 do {STPC/DF}: 17 a 31 de agosto de 2026},
+  year   = {2026},
+  note   = {Dados fornecidos pela Secretaria de Estado de Transporte e Mobilidade do Distrito Federal em resposta ao pedido de acesso à informação LAI-025010/2026, registrado no Participa DF}
+}
+
+@misc{semob2026geoserver,
+  author  = {{SEMOB-DF}},
+  title   = {{GeoServer} da Secretaria de Estado de Transporte e Mobilidade do Distrito Federal: camadas de paradas, itinerários e horários das linhas do {STPC/DF}},
+  year    = {2026},
+  url     = {https://geoserver.semob.df.gov.br/geoserver/semob/ows},
+  urldate = {2026-12-01}
+}
+
+@misc{gtfs,
+  author  = {{MobilityData}},
+  title   = {General Transit Feed Specification ({GTFS})},
+  year    = {2026},
+  url     = {https://gtfs.org/},
+  urldate = {2026-12-01}
 }
