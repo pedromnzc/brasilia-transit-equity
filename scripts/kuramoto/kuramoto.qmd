@@ -1,0 +1,766 @@
+---
+title: "Extração e Formatação das Colunas para futura Análise"
+author:
+  - name: "Pedro Muniz Cherulli"
+    affiliation: "UniCEUB - Centro Universitário de Brasília"
+date: today
+date-format: "DD/MM/YYYY"
+---
+
+```{r}
+#| include: false
+
+if (!requireNamespace("here", quietly = TRUE)) install.packages("here")
+raiz <- here::here()
+
+if (!exists("params")) {
+  params <- list(
+    env_name = file.path(raiz, ".venv")
+  )
+}
+
+env_name <- params$env_name
+
+python_path <- system(
+  "py -3.14 -c \"import sys; print(sys.executable)\"",
+  intern = TRUE
+)
+
+Sys.setlocale("LC_TIME", "pt_BR.UTF-8")
+```
+
+```{r}
+#| include: false
+
+if (!requireNamespace("pacman", quietly = TRUE)) install.packages("pacman")
+
+pacman::p_load(
+  reticulate,
+  knitr,
+  rmarkdown
+)
+
+if (!virtualenv_exists(env_name)) {
+  virtualenv_create(env_name, python = python_path)
+}
+
+use_virtualenv(env_name, required = TRUE)
+
+py_pkgs <- c(
+  "pandas",
+  "geopandas",
+  "pyarrow",
+  "matplotlib",
+  "tabulate"
+)
+
+installed_pkgs <- py_list_packages()$package
+missing_pkgs <- setdiff(py_pkgs, installed_pkgs)
+
+if (length(missing_pkgs) > 0) {
+  py_install(missing_pkgs, pip = TRUE)
+}
+
+reticulate::py_config()
+```
+
+
+```{python}
+#| label: setup-python
+#| include: false
+
+import pandas as pd
+import geopandas as gpd
+import numpy as np
+import matplotlib.pyplot as plt
+from shapely.geometry import LineString
+
+```
+
+# Introdução
+
+Brasília é uma cidade planejada, mas dispersa. Os empregos e serviços se concentram no Plano Piloto, enquanto a maior parte da população vive nas regiões administrativas e no entorno, a dezenas de quilômetros do centro. Frederico de Holanda descreve essa configuração como um "espaço de exceção", marcado por baixa densidade, grandes distâncias e separação socioespacial entre o centro e a periferia [@holanda2002; @holanda2020]. Nesse contexto, o ônibus é o principal meio de deslocamento de grande parte dos moradores, e o tempo gasto à espera dele é parte importante do custo diário de acesso à cidade.
+
+Uma experiência comum a quem utiliza o transporte coletivo é esperar longamente por um ônibus e ver chegarem, em seguida, dois ou três veículos da mesma linha. Esse fenômeno, conhecido como *bus bunching*, é estudado desde a década de 1960 e decorre de uma instabilidade própria do serviço: um ônibus atrasado encontra mais passageiros nos pontos, demora mais para embarcá-los e atrasa ainda mais, enquanto o ônibus seguinte encontra os pontos vazios e se aproxima do anterior [@newell1964]. @saw2019bus mostraram que esse comportamento pode ser descrito como um fenômeno de sincronização, no mesmo quadro teórico do modelo de osciladores acoplados proposto por @kuramoto1984.
+
+Este trabalho aplica essa abordagem ao transporte coletivo do Distrito Federal. A partir de registros de GPS de nove linhas de ônibus, obtidos junto à Secretaria de Estado de Transporte e Mobilidade do Distrito Federal (SEMOB-DF) por meio da Lei de Acesso à Informação [@brasil2011; @semob2026gps], e da rede de linhas organizada no formato GTFS a partir do GeoServer público da Secretaria [@semob2026geoserver], investiga-se em que medida os ônibus se agrupam ao longo do dia e se linhas diferentes que compartilham o mesmo corredor tendem a passar juntas. A pergunta que orienta o projeto é: como a dinâmica de sincronização dos ônibus se manifesta nas linhas do Distrito Federal e o que ela revela sobre a regularidade do serviço oferecido aos passageiros?
+
+## Justificativa {#sec-justificativa}
+
+A irregularidade do serviço tem efeito direto sobre o passageiro. Quando os passageiros chegam aos pontos sem consultar horários, o tempo médio de espera depende não apenas do intervalo médio entre os ônibus, mas também da sua variabilidade: quanto mais irregulares os intervalos, maior a espera, mesmo que o número de ônibus seja o mesmo [@osuna1972]. Ônibus agrupados, portanto, desperdiçam parte da oferta e penalizam quem depende do transporte coletivo.
+
+Esse custo tende a recair sobre quem mora mais longe do centro. Em Brasília, a separação entre o Plano Piloto e as demais regiões tem forte dimensão socioespacial [@holanda2002; @holanda2020], e os moradores das regiões mais distantes percorrem os trajetos mais longos até os empregos concentrados no centro, muitas vezes por corredores compartilhados por várias linhas. Compreender onde e quando os ônibus se agrupam é um passo para propor ajustes de programação de baixo custo, como a coordenação de horários de partida, e para discutir a equidade no acesso à cidade.
+
+Há ainda uma justificativa metodológica. Os dados de posição da frota do Distrito Federal não são publicados de forma aberta, e o arquivo GTFS com a rede programada não está disponível nos portais oficiais. Organizar esses dados de forma reprodutível, documentando suas limitações, é uma contribuição em si para futuros estudos sobre o transporte coletivo da capital.
+
+## Objetivos
+
+### Objetivo geral
+
+Analisar a dinâmica de sincronização dos ônibus de nove linhas do transporte coletivo do Distrito Federal, com base no modelo de Kuramoto, para identificar quando e onde os ônibus se agrupam, tanto dentro de uma mesma linha quanto entre linhas que compartilham um corredor.
+
+### Objetivos específicos
+
+- Organizar, no formato GTFS, os itinerários, paradas, terminais e horários das nove linhas estudadas a partir dos dados públicos da SEMOB-DF;
+- Tratar os registros de GPS da frota, removendo as posições registradas fora do itinerário das linhas;
+- Representar a posição de cada ônibus como uma fase ao longo do ciclo da linha, conforme o modelo de Kuramoto;
+- Medir o grau de agrupamento dos ônibus de cada linha ao longo do dia por meio do parâmetro de ordem, comparando-o com o esperado ao acaso;
+- Avaliar a sobreposição entre as linhas 373.2 e 0.809 no tronco compartilhado do corredor da Estrada Parque Núcleo Bandeirante (EPNB).
+
+## Estrutura do trabalho
+
+A @sec-fundamentacao apresenta o modelo de Kuramoto e o agrupamento de ônibus como fenômeno de sincronização; a @sec-metodologia descreve os dados e os métodos utilizados; a @sec-resultados apresenta o tratamento dos dados, a fase dos ônibus, o parâmetro de ordem e a análise de sobreposição no corredor da EPNB; e a @sec-conclusao traz as considerações finais e as próximas etapas do projeto.
+
+# Fundamentação teórica {#sec-fundamentacao}
+
+## Sincronização e o modelo de Kuramoto
+
+@kuramoto1984 propôs um modelo matemático para a sincronização espontânea: elementos com ritmo próprio que, levemente influenciados uns pelos outros, passam a oscilar juntos sem nenhum coordenador central. Cada elemento é um oscilador $i$, descrito por uma fase $\theta_i$, um ângulo que indica em que ponto do seu ciclo ele se encontra, e por uma frequência natural $\omega_i$, o ritmo que teria se estivesse isolado. A evolução das fases é dada por
+
+$$
+\frac{d\theta_i}{dt} = \omega_i + \frac{K}{N}\sum_{j=1}^{N}\sin(\theta_j - \theta_i),
+$$
+
+em que $N$ é o número de osciladores e $K$ é a força de acoplamento. O termo $\sin(\theta_j - \theta_i)$ aproxima cada oscilador dos demais: se outro oscilador está à frente, o termo é positivo e o oscilador $i$ acelera; se está atrás, o termo é negativo e ele desacelera. Quando $K$ é pequeno, cada oscilador segue seu próprio ritmo; acima de um valor crítico, os osciladores passam a se sincronizar [@strogatz2000].
+
+O grau de sincronização é medido pelo parâmetro de ordem $r$, definido por
+
+$$
+r\,e^{i\psi} = \frac{1}{N}\sum_{j=1}^{N} e^{i\theta_j},
+$$
+
+que corresponde ao tamanho da média de vetores unitários apontados na direção de cada fase. O valor de $r$ varia de 0, quando as fases estão espalhadas e os vetores se cancelam, a 1, quando todas as fases coincidem [@strogatz2000].
+
+## Agrupamento de ônibus como fenômeno de sincronização
+
+O agrupamento de ônibus foi descrito por @newell1964, que mostraram que o espaçamento regular entre os ônibus de uma linha é instável: pequenas perturbações tendem a crescer, pois o ônibus atrasado acumula passageiros e se atrasa ainda mais, enquanto o seguinte se adianta.
+
+@saw2019bus deram um passo além ao tratar os ônibus de uma linha circular como osciladores acoplados, no quadro do modelo de Kuramoto. Nesse modelo, a fase de cada ônibus é a sua posição na rota, e o acoplamento decorre da interação com os passageiros: quanto maior a demanda, maior a influência de um ônibus sobre o seguinte. Os autores mostraram que o agrupamento persistente corresponde a uma transição de sincronização e compararam as previsões do modelo com dados reais de uma linha circular. Em trabalho posterior, @vismara2022 mostraram que nem toda sincronização é indesejável: em pontos com picos de demanda, como a chegada de trens, ônibus que se ajustam a esses picos podem reduzir a espera dos passageiros.
+
+Essa distinção orienta este trabalho. Dentro de uma mesma linha, a sincronização é indesejável, pois os ônibus agrupados deixam longos intervalos sem atendimento. Entre linhas diferentes, depende do ponto de vista: em pontos de baldeação, a chegada coordenada favorece quem troca de ônibus; em trechos compartilhados por linhas que levam ao mesmo destino, o ideal é que os ônibus se intercalem.
+
+# Metodologia {#sec-metodologia}
+
+## Dados utilizados
+
+### Posições de GPS da frota
+
+Os registros de posição dos ônibus foram solicitados à SEMOB-DF em 20 de outubro de 2026, por meio da plataforma Participa DF, com fundamento na Lei de Acesso à Informação [@brasil2011]. O pedido (protocolo LAI-025010/2026) abrangeu nove linhas, escolhidas em pares que partem de regiões diferentes e convergem para o mesmo corredor viário a caminho do Plano Piloto, e um período de 14 dias sem feriados, recesso escolar, greves ou eleições. A Secretaria forneceu os registros de GPS em formato CSV [@semob2026gps]. O arquivo GTFS e o dicionário completo de dados, também solicitados, não foram enviados.
+
+Cada registro informa a operadora, o prefixo do veículo, a linha, a data e a hora da posição, a latitude, a longitude, a velocidade e o sentido da viagem. Antes da análise, os dados passaram por um tratamento inicial: foram removidas as mensagens repetidas, com o mesmo veículo, horário e posição; foram corrigidos os registros de uma das operadoras, que gravava o sentido e a velocidade em colunas trocadas; as velocidades informadas em metros por segundo por três operadoras foram convertidas para quilômetros por hora; e o valor 99,99, que corresponde ao limite do aparelho e não a uma medição, foi tratado como ausente. O resultado foi salvo no arquivo `data/processed/posicoes_limpas.parquet`, carregado a seguir.
+
+```{python}
+#| label: carregar-dados
+#| echo: false
+
+raiz = r.raiz
+df = pd.read_parquet(f"{raiz}/data/processed/parquet/posicoes_limpas.parquet")
+# O pandas 3 lê as datas em microssegundos; as contas de horário de passagem usam nanossegundos
+df["data_hora"] = df["data_hora"].astype("datetime64[ns]")
+
+# Valores usados no texto (veja o parágrafo abaixo do chunk)
+n_registros = len(df)
+n_linhas = df["linha"].nunique()
+linhas = df["linha"].unique()
+periodo = f'{df["data_hora"].min()} a {df["data_hora"].max()}'
+```
+
+Após esse tratamento, a base contém `r format(py$n_registros, big.mark = ".", decimal.mark = ",")` registros de `r py$n_linhas` linhas de ônibus (2201, 2301, 0.385, 0.306, 373.2, 0.809, 106.2, 0.114 e 0.116), entre 17 e 31 de agosto de 2026. A SEMOB-DF enviou um dia a mais que o solicitado, 31 de agosto, que foi mantido na análise. O intervalo mediano entre duas posições consecutivas de um mesmo veículo é de cerca de 30 segundos.
+
+### Rede de linhas no formato GTFS
+
+Como o arquivo GTFS não foi fornecido e não está publicado nos portais de dados abertos do Distrito Federal, a rede das nove linhas foi organizada nesse formato, um padrão aberto de arquivos de texto que descreve as linhas, os itinerários, as paradas e os horários de um sistema de transporte [@gtfs], a partir do GeoServer público da SEMOB-DF [@semob2026geoserver], consultado em 1º de dezembro de 2026. Do GeoServer foram obtidos os traçados oficiais de cada linha e sentido, as paradas de ônibus ativas e os horários de partida programados, com o respectivo tempo de percurso. A partir dessas camadas, foram montados os arquivos do GTFS: linhas (`routes.txt`), traçados (`shapes.txt`), paradas (`stops.txt`), calendário (`calendar.txt`), viagens (`trips.txt`) e horários de passagem (`stop_times.txt`), salvos na pasta `data/`.
+
+Como a camada de paradas não informa quais linhas atendem cada parada, uma parada foi associada a uma linha quando situada a até 30 m do traçado e do lado direito do sentido de viagem. As pontas de cada traçado foram registradas como terminais, e pontas a menos de 300 m umas das outras foram agrupadas, de modo que a Rodoviária do Plano Piloto aparece como um terminal comum a várias linhas. Como a SEMOB-DF informa apenas o horário de partida e o tempo total de percurso, o horário de passagem em cada parada foi interpolado pela distância percorrida no traçado. Uma limitação importante é que o GeoServer disponibiliza apenas a versão vigente dos itinerários e horários: nas linhas 0.114, 0.116, 106.2 e 0.306, essa versão passou a valer depois de agosto de 2026.
+
+## Ferramentas
+
+As análises foram realizadas em Python, com as bibliotecas pandas, NumPy, GeoPandas e Matplotlib. O relatório foi produzido com o Quarto, que integra o código em Python ao texto por meio do pacote reticulate do R, de modo que todas as tabelas, figuras e valores citados no texto são recalculados a cada renderização. As coordenadas geográficas foram projetadas no sistema SIRGAS 2000 / UTM zona 23S, em metros, para o cálculo de distâncias.
+
+# Resultados {#sec-resultados}
+
+Este capítulo apresenta os resultados na ordem dos objetivos específicos: a remoção dos registros fora da rota, o traçado das linhas estudadas, o cálculo da fase dos ônibus, o parâmetro de ordem de cada linha e a análise de sobreposição entre as linhas do corredor da EPNB.
+
+## Remoção dos registros fora da rota
+
+Os dados de GPS incluem posições em que o ônibus não está percorrendo o itinerário da linha, como os períodos na garagem e os deslocamentos sem passageiros. Para removê-las, cada posição foi comparada com o traçado oficial da linha, obtido do GTFS organizado a partir do GeoServer da SEMOB-DF [@semob2026geoserver]. Em volta de cada traçado, considerando a ida e a volta, foi criada uma faixa de 100 m de cada lado, e foram mantidas apenas as posições dentro da faixa da própria linha. As coordenadas foram convertidas para o sistema SIRGAS 2000 / UTM zona 23S, em metros, para que a distância pudesse ser medida.
+
+```{python}
+#| label: gps-na-rota
+#| echo: false
+
+# 1. Traçados oficiais das linhas (GTFS): cada sequência de pontos vira uma linha
+shapes = pd.read_csv(f"{raiz}/data/raw/gtfs/shapes.txt", dtype={"shape_id": str})
+tracados = gpd.GeoSeries(
+    [LineString(zip(g["shape_pt_lon"], g["shape_pt_lat"])) for _, g in shapes.groupby("shape_id")],
+    index=[s.split("_")[0] for s in shapes.groupby("shape_id").groups],  # "2301_I" -> "2301"
+    crs="EPSG:4326",
+).to_crs("EPSG:31983")  # SIRGAS 2000 / UTM 23S: coordenadas em metros
+
+# 2. Faixa de 100 m em volta de cada traçado (ida e volta juntas)
+faixas = tracados.buffer(100).groupby(level=0).agg(lambda f: f.union_all())
+
+# 3. Posições de GPS no mesmo sistema de coordenadas
+pontos = gpd.GeoSeries.from_xy(df["longitude"], df["latitude"], crs="EPSG:4326").to_crs("EPSG:31983")
+
+# 4. Mantém só o que está dentro da faixa da própria linha
+df["na_rota"] = False
+for linha, faixa in faixas.items():
+    da_linha = df["linha"] == linha
+    df.loc[da_linha, "na_rota"] = pontos[da_linha].within(faixa)
+
+gps = df[df["na_rota"]].reset_index(drop=True)
+
+# Valores usados no texto
+txt_total = f"{len(df):,}".replace(",", ".")
+txt_mantidos = f"{len(gps):,}".replace(",", ".")
+txt_removidos = f"{1 - len(gps) / len(df):.1%}".replace(".", ",")
+```
+
+Dos `r py$txt_total` registros da base, `r py$txt_removidos` estavam fora da rota e foram removidos, restando `r py$txt_mantidos` registros. A remoção foi maior nas circulares do Plano Piloto (0.114 e 0.116) e nas linhas 0.809 e 373.2, em que cerca de um terço ou mais dos registros estava fora do itinerário. Isso indica que os aparelhos de GPS continuam transmitindo com o veículo na garagem. Na linha 0.385, menos de 2% dos registros foram removidos.
+
+Nas linhas 0.114, 0.116, 106.2 e 0.306, cujos itinerários foram alterados depois de agosto de 2026, parte das posições removidas pode corresponder ao itinerário antigo.
+
+## Traçado das linhas
+
+Os traçados oficiais, além de servirem à limpeza dos dados, mostram a geografia das linhas estudadas e os trechos em que elas se sobrepõem (@fig-tracados).
+
+```{python}
+#| label: fig-tracados
+#| fig-cap: "Traçado oficial das nove linhas estudadas, por corredor, e terminais de origem e destino"
+#| results: hide
+#| echo: false
+
+# 1. Corredor de cada linha: cada par de linhas converge no mesmo eixo viário
+corredores = {
+    "BRT Sul (2201 e 2301)": ["2201", "2301"],
+    "EPTG (0.385 e 0.306)": ["0.385", "0.306"],
+    "EPNB (373.2 e 0.809)": ["373.2", "0.809"],
+    "Plano Piloto (106.2, 0.114 e 0.116)": ["106.2", "0.114", "0.116"],
+}
+
+# 2. Terminais do GTFS (paradas TERM_), com nomes curtos para o mapa
+nomes_terminais = {
+    "TERM_01": "Rodoviária", "TERM_02": "Recanto das Emas", "TERM_03": "Ceilândia (QNR 5)",
+    "TERM_04": "Gama", "TERM_05": "Taguatinga Sul", "TERM_06": "Terminal Asa Sul",
+    "TERM_07": "Santa Maria", "TERM_08": "Samambaia Norte",
+}
+stops = pd.read_csv(f"{raiz}/data/raw/gtfs/stops.txt", dtype={"stop_id": str})
+terminais = stops[stops["stop_id"].isin(nomes_terminais)]
+terminais = gpd.GeoSeries.from_xy(terminais["stop_lon"], terminais["stop_lat"], crs="EPSG:4326",
+                                  index=terminais["stop_id"]).to_crs("EPSG:31983")
+
+# 3. Mapa: uma cor por corredor (traçados da chunk gps-na-rota, já em metros)
+fig, ax = plt.subplots(figsize=(6.3, 5.5))
+for cor, (corredor, linhas) in zip(["tab:blue", "tab:orange", "tab:green", "tab:brown"], corredores.items()):
+    tracados[tracados.index.isin(linhas)].plot(ax=ax, color=cor, linewidth=1.5, label=corredor)
+
+terminais.plot(ax=ax, color="black", markersize=12, zorder=3)
+for stop_id, ponto in terminais.items():
+    ax.annotate(nomes_terminais[stop_id], (ponto.x, ponto.y), xytext=(4, 4),
+                textcoords="offset points", fontsize=8,
+                bbox=dict(facecolor="white", edgecolor="none", pad=0.5, alpha=0.8))  # fundo p/ ler sobre as linhas
+
+# 4. Escala de 10 km no canto inferior esquerdo (as coordenadas estão em metros)
+x0, x1, y0, _ = ax.axis()
+ax.plot([x0 + 1000, x0 + 11000], [y0 + 1000, y0 + 1000], color="black", linewidth=2)
+ax.text(x0 + 6000, y0 + 1800, "10 km", ha="center", fontsize=8)
+
+ax.set_aspect("equal")  # 1 km na horizontal = 1 km na vertical
+ax.set_axis_off()       # num mapa, os eixos em metros não informam nada
+ax.legend(loc="upper left", title="Corredor")
+
+# Salva a figura para a apresentação (presentations/)
+fig.savefig(f"{raiz}/outputs/figures/fig-tracados.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+::: fonte
+Fonte: elaborado pelos autores (2026), com base nos itinerários e terminais do GeoServer da SEMOB-DF [@semob2026geoserver].
+:::
+
+A @fig-tracados apresenta o traçado oficial das nove linhas estudadas, obtido do arquivo `shapes.txt` do GTFS. As linhas estão agrupadas por cor nos quatro corredores do estudo. Cada corredor reúne linhas que partem de regiões administrativas diferentes e passam a compartilhar o mesmo eixo viário a caminho do Plano Piloto:
+
+- **BRT Sul** (azul): linhas expressas 2201, do Terminal de Integração do Gama, e 2301, de Santa Maria. As duas seguem por ramais separados até se unirem no tronco do BRT Sul e chegam juntas à Rodoviária do Plano Piloto, num percurso de cerca de 28 a 30 km por sentido;
+- **EPTG** (laranja): linhas 0.385, da QNR 5 em Ceilândia, e 0.306, de Taguatinga Sul. Elas convergem em Taguatinga e seguem pela Estrada Parque Taguatinga até o Plano Piloto. A 0.385 é a mais longa do estudo, com cerca de 44 km por sentido;
+- **EPNB** (verde): linhas 373.2, de Samambaia Norte, e 0.809, do Recanto das Emas. Elas se encontram antes da Estrada Parque Núcleo Bandeirante e, no Plano Piloto, entram no Eixo Rodoviário até a Rodoviária;
+- **Plano Piloto** (marrom): três linhas circulares. A 106.2 parte do Terminal Asa Sul e percorre as vias W3 e L2 nas Asas Sul e Norte, com cerca de 33 km por volta. A 0.114 (Asa Sul) e a 0.116 (Asa Norte) partem da Rodoviária e fazem, cada uma, metade desse anel, com cerca de 16 km por volta. Essa sobreposição permite comparar o anel completo com as duas circulares menores.
+
+Os pontos pretos indicam os oito terminais em que as viagens começam e terminam. A Rodoviária do Plano Piloto é a ponta comum de oito das nove linhas; a exceção é a 106.2, que começa e termina no Terminal Asa Sul.
+
+As coordenadas foram projetadas com a mesma escala nos eixos horizontal e vertical. Assim, as distâncias no mapa são proporcionais às distâncias reais, e a barra no canto inferior esquerdo corresponde a 10 km. A figura evidencia a dispersão da cidade: Gama, Santa Maria, Recanto das Emas, Samambaia e Ceilândia ficam a 25 km ou mais da Rodoviária, e todas as linhas dessas regiões convergem para os mesmos eixos no Plano Piloto. São esses trechos compartilhados que serão analisados nos próximos capítulos: neles, os ônibus de linhas diferentes passam a disputar as mesmas vias e paradas, e o espaçamento entre eles determina o tempo de espera de quem embarca no corredor, conforme discutido na @sec-justificativa.
+
+## Fase dos ônibus
+
+No modelo de Kuramoto, cada ônibus é tratado como um oscilador, e seu estado é descrito por uma fase $\theta$, um ângulo entre 0 e $2\pi$ que indica em que ponto do ciclo o veículo se encontra [@kuramoto1984; @saw2019bus]. A fase funciona como o ponteiro de um relógio: uma volta completa do ônibus na linha corresponde a uma volta completa do ponteiro.
+
+Para as linhas circulares (0.114, 0.116 e 106.2), o ciclo é a própria volta no itinerário. Para as demais, que operam em ida e volta, o ciclo é a ida seguida da volta: a fase vale 0 no terminal de origem, aproxima-se de $\pi$ na chegada à Rodoviária do Plano Piloto e retorna a $2\pi$, que equivale a 0, ao fim da volta. A fase de cada registro é calculada por
+
+$$
+\theta = 2\pi \, \frac{s_{ciclo}}{L_{ciclo}},
+$$
+
+em que $L_{ciclo}$ é a extensão total do ciclo da linha e $s_{ciclo}$ é a distância já percorrida pelo ônibus nesse ciclo. Para obter $s_{ciclo}$, cada posição de GPS foi projetada sobre o traçado oficial do sentido em que o ônibus trafegava, o que fornece a distância, em metros, desde o início do itinerário. Nos registros da volta, somou-se a essa distância a extensão da ida. A @tbl-ciclos apresenta a extensão dos traçados e do ciclo de cada linha.
+
+```{python}
+#| label: tbl-ciclos
+#| tbl-cap: "Extensão do ciclo de cada linha, usada para calcular a fase dos ônibus"
+#| results: asis
+#| echo: false
+
+# FASE DOS ÔNIBUS: transforma a posição de cada ônibus num ângulo de 0 a 2π.
+# A fase é como o ponteiro de um relógio: uma volta completa do ônibus na linha
+# (ida + volta, ou uma volta da circular) corresponde a uma volta do ponteiro.
+
+# 1. Traçado de cada sentido (shape_id "2301_I", "2301_V", "0.114_C"...), em metros
+tracado_sentido = gpd.GeoSeries(
+    {sid: LineString(zip(g["shape_pt_lon"], g["shape_pt_lat"])) for sid, g in shapes.groupby("shape_id")},
+    crs="EPSG:4326",
+).to_crs("EPSG:31983")
+
+# 2. Extensão de cada sentido e do ciclo completo de cada linha
+extensao = tracado_sentido.length.rename_axis("shape_id").reset_index(name="metros")
+extensao["linha"] = extensao["shape_id"].str.split("_").str[0]
+L_ciclo = extensao.groupby("linha")["metros"].sum()               # ida + volta, ou a circular
+L_ida = extensao[~extensao["shape_id"].str.endswith("_V")].set_index("linha")["metros"]
+
+# 3. Qual traçado cada registro percorre.
+#    Circulares: o único traçado da linha (_C).
+#    Ida e volta: no GPS, sentido 0 anda no traçado de IDA (bairro -> Rodoviária)
+#    e sentido 1 no de VOLTA (conferido: o ônibus avança no traçado em ~97% dos casos).
+circular = (gps["linha"] + "_C").isin(tracado_sentido.index)
+gps["shape_id"] = np.where(circular, gps["linha"] + "_C",
+                           gps["linha"] + np.where(gps["sentido"] == 0, "_I", "_V"))
+
+# 4. Distância percorrida (s): projeta cada posição no seu traçado e mede,
+#    ao longo da linha, quantos metros ela está do início do itinerário
+pontos_gps = gpd.GeoSeries.from_xy(gps["longitude"], gps["latitude"], crs="EPSG:4326").to_crs("EPSG:31983")
+gps["s"] = 0.0
+for sid, tracado in tracado_sentido.items():
+    deste = (gps["shape_id"] == sid).to_numpy()
+    gps.loc[deste, "s"] = tracado.project(pontos_gps[deste].values)
+
+# 5. Posição no ciclo: na volta, soma-se a extensão da ida já percorrida
+volta = gps["shape_id"].str.endswith("_V")
+gps["s_ciclo"] = gps["s"] + np.where(volta, gps["linha"].map(L_ida), 0)
+
+# 6. Fase: fração do ciclo percorrida, convertida em ângulo (0 a 2π)
+#    0 = terminal de origem | π ≈ Rodoviária (ida e volta) | 2π = de volta à origem
+gps["fase"] = 2 * np.pi * gps["s_ciclo"] / gps["linha"].map(L_ciclo)
+
+# Tabela: extensão do ciclo de cada linha
+ciclos = (
+    extensao.assign(trecho=extensao["shape_id"].str.split("_").str[1])
+    .pivot_table(index="linha", columns="trecho", values="metros", aggfunc="sum")
+    .div(1000).reset_index()
+)
+ciclos["tipo"] = np.where(ciclos["C"].notna(), "Circular", "Ida e volta")
+ciclos["ciclo_km"] = ciclos[["C", "I", "V"]].sum(axis=1)
+ciclos["registros"] = ciclos["linha"].map(gps["linha"].value_counts())
+txt_fase_registros = f"{len(gps):,}".replace(",", ".")
+
+tabela = ciclos[["linha", "tipo", "I", "V", "ciclo_km", "registros"]].copy()
+for col in ["I", "V", "ciclo_km"]:
+    tabela[col] = tabela[col].map(lambda v: "–" if pd.isna(v) else f"{v:.1f}".replace(".", ","))
+tabela["registros"] = tabela["registros"].map(lambda v: f"{v:,.0f}".replace(",", "."))
+tabela = tabela.rename(columns={"linha": "Linha", "tipo": "Tipo", "I": "Ida (km)", "V": "Volta (km)",
+                                "ciclo_km": "Ciclo (km)", "registros": "Registros"})
+# Salva a tabela para a apresentação (presentations/)
+tabela.to_csv(f"{raiz}/outputs/tables/tbl-ciclos.csv", index=False, encoding="utf-8")
+print("\n" + tabela.to_markdown(index=False, colalign=["left", "left", "right", "right", "right", "right"]) + "\n")
+```
+
+::: fonte
+Fonte: elaborado pelos autores (2026), com base nos itinerários do GeoServer da SEMOB-DF [@semob2026geoserver] e nos registros de GPS da frota [@semob2026gps].
+:::
+
+Para escolher o traçado de cada registro, usou-se o campo `sentido` do GPS. A verificação mostrou que esse campo segue a convenção inversa à do GTFS: os registros com sentido 0 avançam sobre o traçado de ida (do bairro para a Rodoviária), e os registros com sentido 1, sobre o de volta. Com essa correspondência, a fase calculada aumenta ao longo do tempo em cerca de 97% dos registros de ônibus em movimento, o que confirma que posição e sentido estão coerentes. Ao todo, `r py$txt_fase_registros` registros receberam uma fase.
+
+Como a fase é proporcional à distância percorrida, dois ônibus com a mesma fase estão no mesmo ponto da rota. Essa propriedade permite medir, na próxima etapa, se os ônibus de uma linha estão igualmente espaçados ou agrupados.
+
+## Parâmetro de ordem
+
+Para medir o grau de agrupamento dos ônibus de uma linha, utiliza-se o parâmetro de ordem do modelo de Kuramoto [@kuramoto1984; @strogatz2000]. Cada ônibus é representado por uma seta de tamanho unitário que aponta na direção de sua fase $\theta_j$, e o parâmetro de ordem $r$ é o tamanho da seta média:
+
+$$
+r = \left|\frac{1}{N}\sum_{j=1}^{N} e^{i\theta_j}\right| = \sqrt{\overline{\cos\theta}^{\,2} + \overline{\sin\theta}^{\,2}},
+$$
+
+em que $N$ é o número de ônibus da linha em circulação no instante considerado. Quando os ônibus estão igualmente espaçados ao longo do ciclo, as setas apontam em todas as direções e se cancelam, e $r$ se aproxima de 0. Quando os ônibus estão agrupados no mesmo trecho, situação conhecida como *bus bunching*, as setas apontam na mesma direção e $r$ se aproxima de 1 [@saw2019bus].
+
+O parâmetro foi calculado a cada dois minutos, a partir da fase mais recente de cada ônibus em circulação. Foram desconsiderados os registros a menos de 300 m do início ou do fim de cada traçado, onde ficam os terminais, pois um ônibus parado entre viagens não está percorrendo o ciclo. Como cada linha tem poucos ônibus em circulação simultânea, o próprio acaso produz valores elevados de $r$. Por isso, cada valor foi comparado com o esperado para $N$ ônibus distribuídos aleatoriamente ao longo do ciclo, aproximadamente $\sqrt{\pi/(4N)}$. Valores observados abaixo dessa referência indicam ônibus mais bem espaçados que o acaso; valores acima indicam agrupamento.
+
+```{python}
+#| label: fig-ordem
+#| fig-cap: "Parâmetro de ordem r médio por hora do dia, em dias úteis, comparado ao valor esperado para ônibus distribuídos ao acaso"
+#| results: hide
+#| echo: false
+
+# PARÂMETRO DE ORDEM r(t): mede, a cada instante, se os ônibus de uma linha estão
+# espalhados pela rota (r perto de 0) ou agrupados no mesmo trecho (r perto de 1).
+
+# 1. Só ônibus circulando: tira os 300 m do início e do fim de cada traçado,
+#    onde ficam os terminais (ônibus parado no terminal não está "na volta")
+L_sentido = tracado_sentido.length
+circulando = (gps["s"] > 300) & (gps["s"] < gps["shape_id"].map(L_sentido) - 300)
+
+# 2. Fotografias de 2 em 2 minutos: em cada uma, a fase mais recente de cada ônibus
+gps["janela"] = gps["data_hora"].dt.floor("2min")
+fotos = (
+    gps[circulando].sort_values("data_hora")
+    .groupby(["linha", "janela", "onibus"])["fase"].last()
+    .reset_index()
+)
+
+# 3. Cada ônibus vira uma seta de tamanho 1 apontando para a sua fase.
+#    A média das setas (média do cosseno e do seno) é a "seta média";
+#    r é o tamanho dela: setas em direções opostas se cancelam (r ~ 0),
+#    setas na mesma direção se somam (r ~ 1).
+fotos["cos"] = np.cos(fotos["fase"])
+fotos["sen"] = np.sin(fotos["fase"])
+ordem = (
+    fotos.groupby(["linha", "janela"])
+    .agg(cos=("cos", "mean"), sen=("sen", "mean"), N=("onibus", "size"))
+    .reset_index()
+)
+ordem["r"] = np.hypot(ordem["cos"], ordem["sen"])
+ordem = ordem[ordem["N"] >= 2]          # com 1 ônibus só, r = 1 sempre
+
+# 4. Referência: r esperado se os N ônibus estivessem espalhados AO ACASO.
+#    Com poucos ônibus, o acaso já produz r alto, por isso a comparação é necessária.
+ordem["r_acaso"] = np.sqrt(np.pi / (4 * ordem["N"]))
+
+# 5. Perfil ao longo do dia: média por hora, só em dias úteis
+uteis = ordem[ordem["janela"].dt.day_of_week < 5]
+perfil = (
+    uteis.groupby(["linha", uteis["janela"].dt.hour.rename("hora")])
+    .agg(r=("r", "mean"), r_acaso=("r_acaso", "mean"), fotos=("r", "size"))
+    .reset_index()
+)
+perfil = perfil[perfil["fotos"] >= 10]  # descarta horas com pouquíssimos dados
+
+# Valores usados no texto
+txt_r_janelas = f"{len(ordem):,}".replace(",", ".")
+txt_r_acima = f"{(ordem['r'] > ordem['r_acaso']).mean():.1%}".replace(".", ",")
+
+# 6. Gráfico: um painel por linha, na ordem dos corredores
+ordem_linhas = ["2201", "2301", "0.385", "0.306", "373.2", "0.809", "106.2", "0.114", "0.116"]
+fig, axs = plt.subplots(3, 3, figsize=(6.3, 6), sharex=True, sharey=True)
+for ax, linha in zip(axs.flat, ordem_linhas):
+    # reindex 0-23: horas sem dados viram buraco na curva (não ligamos 9h a 15h)
+    p = perfil[perfil["linha"] == linha].set_index("hora").reindex(range(24))
+    ax.plot(p.index, p["r"], color="tab:blue", label="r observado")
+    ax.plot(p.index, p["r_acaso"], color="gray", linestyle="--", label="r ao acaso")
+    ax.set_title(f"Linha {linha}", fontsize=9)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.1f}".replace(".", ",")))
+ax.set_ylim(0, 1)
+ax.set_xticks([0, 6, 12, 18, 24])
+for ax in axs[-1]:
+    ax.set_xlabel("Hora do dia")
+for ax in axs[:, 0]:
+    ax.set_ylabel("r")
+axs[0, 0].legend(loc="upper left", fontsize=7)
+
+# Salva a figura para a apresentação (presentations/)
+fig.savefig(f"{raiz}/outputs/figures/fig-ordem.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+::: fonte
+Fonte: elaborado pelos autores (2026), com base nos registros de GPS da frota [@semob2026gps] e nos itinerários do GeoServer da SEMOB-DF [@semob2026geoserver].
+:::
+
+Ao todo, foram obtidas `r py$txt_r_janelas` medições do parâmetro de ordem. A @fig-ordem mostra a média horária de $r$ nos dias úteis. Na maior parte do dia, o parâmetro observado fica abaixo da referência aleatória, o que indica que a programação mantém os ônibus espaçados. As linhas expressas 2201 e 2301 se destacam nos horários de pico, com $r$ próximo de 0,1. O agrupamento aparece em momentos específicos: no início da operação, quando vários ônibus deixam o terminal em sequência; no início do pico da tarde da linha 2301; e no fim da tarde da circular 106.2. Ao todo, o parâmetro de ordem superou a referência aleatória em `r py$txt_r_acima` das medições. Esse padrão, de espaçamento predominantemente regular interrompido por episódios de agrupamento, é coerente com a descrição do *bus bunching* como uma instabilidade que surge e se desfaz conforme as condições de operação [@newell1964; @saw2019bus].
+
+## Sobreposição entre linhas no corredor da EPNB
+
+O parâmetro de ordem descreve cada linha isoladamente. No entanto, linhas que partem de regiões diferentes e convergem para o mesmo eixo viário passam a atender, no trecho compartilhado, os mesmos passageiros: para quem embarca nesse trecho com destino ao Plano Piloto, tanto faz tomar um ônibus de uma ou de outra linha. Para esse passageiro, o ideal é que as linhas se intercalem, com ônibus de uma e de outra passando em intervalos regulares. Quando ônibus de linhas diferentes passam juntos, o passageiro vê dois veículos em sequência e, em seguida, enfrenta uma espera maior. Na linguagem do modelo de Kuramoto, trata-se de duas populações de osciladores que se sincronizam entre si; em trechos compartilhados por linhas com o mesmo destino, essa sincronização é indesejável, ao contrário do que ocorre em pontos de baldeação [@vismara2022].
+
+Essa análise foi feita para o par de linhas do corredor da Estrada Parque Núcleo Bandeirante (EPNB): a 373.2, que parte de Samambaia Norte, e a 0.809, que parte do Recanto das Emas. O par foi escolhido por três motivos: as duas linhas compartilham um trecho longo até a Rodoviária; seus itinerários no GTFS já estavam vigentes em agosto de 2026, período dos dados de GPS; e, numa verificação preliminar dos quatro corredores, foi o par em que a sobreposição se mostrou mais acima do esperado por coincidência.
+
+O trecho compartilhado, chamado de tronco, foi definido como a parte do traçado da 373.2 situada a menos de 30 m do traçado da 0.809, desconsiderando-se coincidências menores que 1 km, como cruzamentos. Ao longo do tronco, foram marcados pontos de controle a cada 2 km, a partir de 1 km depois do ponto em que as linhas se juntam (@fig-epnb-tronco).
+
+```{python}
+#| label: fig-epnb-tronco
+#| fig-cap: "Traçado das linhas 373.2 e 0.809, tronco compartilhado no corredor da EPNB e pontos de controle (sentido ida)"
+#| results: hide
+#| echo: false
+
+# TRONCO DA EPNB: trecho em que os traçados da 373.2 e da 0.809 andam juntos.
+
+# 1. Tronco de cada sentido: pedaços do traçado da 373.2 que ficam a menos de 30 m
+#    do traçado da 0.809. Pedaços menores que 1 km (cruzamentos) são ignorados.
+def tronco(a, b):
+    comum = tracado_sentido[a].intersection(tracado_sentido[b].buffer(30))
+    return [p for p in getattr(comum, "geoms", [comum]) if p.length > 1000]
+
+troncos = {"Ida": tronco("373.2_I", "0.809_I"), "Volta": tronco("373.2_V", "0.809_V")}
+
+# 2. Pontos de controle a cada 2 km do tronco (começando 1 km após a junção).
+#    Para cada ponto, guarda a distância s dele no traçado de cada linha.
+pontos_controle = []
+for sentido, pedacos in troncos.items():
+    letra = sentido[0]                                           # "I" ou "V"
+    A, B = tracado_sentido[f"373.2_{letra}"], tracado_sentido[f"0.809_{letra}"]
+    inicio = min(A.project(p.interpolate(0)) for p in pedacos)   # onde as linhas se juntam
+    fim = max(A.project(p.interpolate(p.length)) for p in pedacos)
+    for s in np.arange(inicio + 1000, fim - 500, 2000):
+        ponto = A.interpolate(s)
+        if ponto.distance(B) < 30:                               # pula desvios curtos
+            pontos_controle.append({"sentido": sentido, "km_tronco": (s - inicio) / 1000,
+                                    "geometry": ponto, "s_373.2": s, "s_0.809": B.project(ponto)})
+pontos_controle = gpd.GeoDataFrame(pontos_controle, crs="EPSG:31983")
+
+txt_tronco_ida = f"{sum(p.length for p in troncos['Ida']) / 1000:.1f}".replace(".", ",")
+txt_tronco_volta = f"{sum(p.length for p in troncos['Volta']) / 1000:.1f}".replace(".", ",")
+txt_n_pontos = len(pontos_controle)
+
+# 3. Mapa: as duas linhas, o tronco em destaque e os pontos de controle da ida
+fig, ax = plt.subplots(figsize=(6.3, 4.5))
+tracados[tracados.index == "373.2"].plot(ax=ax, color="tab:blue", linewidth=1.2, label="373.2 (Samambaia Norte)")
+tracados[tracados.index == "0.809"].plot(ax=ax, color="tab:orange", linewidth=1.2, label="0.809 (Recanto das Emas)")
+gpd.GeoSeries(troncos["Ida"]).plot(ax=ax, color="black", linewidth=4, alpha=0.25, label="Tronco compartilhado")
+pontos_controle[pontos_controle["sentido"] == "Ida"].plot(ax=ax, color="black", markersize=10,
+                                                         zorder=3, label="Pontos de controle (2 km)")
+
+# terminais da EPNB (reaproveita a variável terminais do mapa geral)
+for stop_id in ["TERM_01", "TERM_02", "TERM_08"]:
+    ponto = terminais[stop_id]
+    ax.annotate(nomes_terminais[stop_id], (ponto.x, ponto.y), xytext=(4, 4), textcoords="offset points",
+                fontsize=8, bbox=dict(facecolor="white", edgecolor="none", pad=0.5, alpha=0.8))
+
+x0, x1, y0, _ = ax.axis()
+ax.plot([x0 + 1000, x0 + 6000], [y0 + 1000, y0 + 1000], color="black", linewidth=2)
+ax.text(x0 + 3500, y0 + 1600, "5 km", ha="center", fontsize=8)
+ax.set_aspect("equal")
+ax.set_axis_off()
+ax.legend(loc="upper left", fontsize=8)
+
+# Salva a figura para a apresentação (presentations/)
+fig.savefig(f"{raiz}/outputs/figures/fig-epnb-tronco.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+::: fonte
+Fonte: elaborado pelos autores (2026), com base nos itinerários e terminais do GeoServer da SEMOB-DF [@semob2026geoserver].
+:::
+
+A @fig-epnb-tronco mostra que as duas linhas percorrem ramais próprios em Samambaia e no Recanto das Emas, encontram-se antes da EPNB e seguem juntas até a Rodoviária do Plano Piloto. O tronco compartilhado tem `r py$txt_tronco_ida` km no sentido ida e `r py$txt_tronco_volta` km no sentido volta, com `r py$txt_n_pontos` pontos de controle nos dois sentidos.
+
+### Encontros e sobreposição entre as linhas
+
+Em cada ponto de controle, calculou-se o horário de passagem de cada ônibus, interpolado entre os dois registros de GPS imediatamente anterior e posterior ao ponto. As passagens das duas linhas foram então ordenadas no tempo, considerando-se apenas os dias úteis e o dia inteiro.
+
+Sempre que um ônibus de uma linha é seguido, no mesmo ponto, por um ônibus da outra linha, conta-se um encontro entre linhas; o encontro é considerado sobreposto quando o intervalo entre as duas passagens é inferior a 2 minutos. Como linhas frequentes podem passar juntas por simples coincidência, a proporção observada foi comparada com a esperada caso os horários das duas linhas não tivessem relação entre si. Para obter essa referência, os horários reais da linha 0.809 foram adiantados e atrasados de minuto em minuto, de 30 minutos antes a 30 minutos depois, e a proporção de encontros sobrepostos foi recalculada em cada caso. A média desses 60 casos é o valor esperado sem coordenação.
+
+```{python}
+#| label: tbl-sobreposicao
+#| tbl-cap: "Encontros entre as linhas 373.2 e 0.809 no tronco da EPNB, em dias úteis: percentual sobreposto (intervalo inferior a 2 minutos) e percentual esperado sem coordenação entre os horários"
+#| results: asis
+#| echo: false
+
+# SOBREPOSIÇÃO NA EPNB: quantas vezes um ônibus de uma linha passa colado
+# (menos de 2 min) num ônibus da outra linha, nos pontos de controle do tronco.
+
+LIMITE_MIN = 2  # minutos: abaixo disso, as duas passagens contam como sobrepostas
+
+# 1. Horário em que cada ônibus passa por um ponto (s = distância no traçado).
+#    Entre dois registros seguidos do mesmo ônibus, um antes e outro depois do
+#    ponto, o horário de passagem é interpolado pela distância.
+def passagens(shape_id, s_ponto):
+    g = gps[gps["shape_id"] == shape_id].sort_values(["onibus", "data_hora"])
+    s0, s1 = g["s"].values[:-1], g["s"].values[1:]
+    t0, t1 = g["data_hora"].values[:-1], g["data_hora"].values[1:]
+    cruzou = ((g["onibus"].values[:-1] == g["onibus"].values[1:])   # mesmo ônibus
+              & (s0 < s_ponto) & (s1 >= s_ponto)                    # passou pelo ponto
+              & (t1 - t0 < np.timedelta64(5, "m")))                 # registros próximos
+    fracao = (s_ponto - s0[cruzou]) / (s1[cruzou] - s0[cruzou])
+    return t0[cruzou] + (fracao * (t1[cruzou] - t0[cruzou]).astype(float)).astype("timedelta64[ns]")
+
+lista = []
+for _, p in pontos_controle.iterrows():
+    for linha in ["373.2", "0.809"]:
+        shape_id = f"{linha}_{p['sentido'][0]}"
+        lista.append(pd.DataFrame({"sentido": p["sentido"], "km_tronco": p["km_tronco"],
+                                   "linha": linha, "t": passagens(shape_id, p[f"s_{linha}"])}))
+passou = pd.concat(lista, ignore_index=True)
+passou = passou[passou["t"].dt.day_of_week < 5]          # só dias úteis, dia inteiro
+
+# 2. Encontros: em cada ponto, ordena as passagens no tempo. Quando um ônibus é
+#    seguido por um da OUTRA linha, há um encontro; se foi em menos de 2 min,
+#    é uma sobreposição.
+def encontros(p):
+    p = p.sort_values(["sentido", "km_tronco", "t"])
+    mesmo_ponto = (p["sentido"] == p["sentido"].shift()) & (p["km_tronco"] == p["km_tronco"].shift())
+    troca = mesmo_ponto & (p["linha"] != p["linha"].shift())
+    intervalo = p["t"].diff().dt.total_seconds() / 60
+    return p.assign(hora=p["t"].dt.hour, encontro=troca, sobreposto=troca & (intervalo < LIMITE_MIN))
+
+def resumo(p, por):
+    return p.groupby(por)[["encontro", "sobreposto"]].sum()
+
+enc = encontros(passou)
+observado = resumo(enc, ["sentido", "hora"])
+
+# Na ida: a sobreposição muda ao longo do tronco? (primeiros x últimos 5 km)
+ida = enc[enc["encontro"] & (enc["sentido"] == "Ida")]
+txt_sob_inicio = f"{ida.loc[ida['km_tronco'] <= 5, 'sobreposto'].mean():.1%}".replace(".", ",")
+txt_sob_fim = f"{ida.loc[ida['km_tronco'] >= ida['km_tronco'].max() - 4, 'sobreposto'].mean():.1%}".replace(".", ",")
+
+# 3. Referência SEM COORDENAÇÃO: o que aconteceria se os horários da 0.809 não
+#    tivessem relação com os da 373.2. Para isso, os horários REAIS da 0.809 são
+#    adiantados ou atrasados de 1 em 1 minuto (de 30 min antes a 30 min depois)
+#    e a sobreposição é recalculada; a referência é a média desses 60 casos.
+#    Nada é sorteado: são os mesmos ônibus, só deslocados no tempo.
+deslocamentos = [m for m in range(-30, 31) if m != 0]
+casos = []
+for m in deslocamentos:
+    deslocado = passou.assign(t=np.where(passou["linha"] == "0.809",
+                                         passou["t"] + pd.Timedelta(minutes=m), passou["t"]))
+    casos.append(resumo(encontros(deslocado), ["sentido", "hora"]))
+referencia = sum(casos) / len(casos)
+
+# 4. Tabela por sentido (só o essencial)
+obs_sentido = observado.groupby("sentido").sum()
+ref_sentido = referencia.groupby("sentido").sum()
+tab = pd.DataFrame({
+    "encontros": obs_sentido["encontro"],
+    "obs": obs_sentido["sobreposto"] / obs_sentido["encontro"] * 100,
+    "ref": ref_sentido["sobreposto"] / ref_sentido["encontro"] * 100,
+}).reset_index()
+
+# Valores usados no texto
+txt_sob_ida, txt_sob_volta = [f"{v / 100:.1%}".replace(".", ",") for v in tab["obs"]]
+txt_ref_ida, txt_ref_volta = [f"{v / 100:.1%}".replace(".", ",") for v in tab["ref"]]
+txt_razao_ida, txt_razao_volta = [f"{v:.1f}".replace(".", ",") for v in tab["obs"] / tab["ref"]]
+
+tabela = tab.copy()
+tabela["encontros"] = tabela["encontros"].map(lambda v: f"{v:,.0f}".replace(",", "."))
+for col in ["obs", "ref"]:
+    tabela[col] = tabela[col].map(lambda v: f"{v:.1f}".replace(".", ","))
+tabela = tabela.rename(columns={"sentido": "Sentido", "encontros": "Encontros entre linhas",
+                                "obs": "Sobrepostos (%)", "ref": "Esperado sem coordenação (%)"})
+# Salva a tabela para a apresentação (presentations/)
+tabela.to_csv(f"{raiz}/outputs/tables/tbl-sobreposicao.csv", index=False, encoding="utf-8")
+print("\n" + tabela.to_markdown(index=False, colalign=["left", "right", "right", "right"]) + "\n")
+```
+
+::: fonte
+Fonte: elaborado pelos autores (2026), com base nos registros de GPS da frota [@semob2026gps] e nos itinerários do GeoServer da SEMOB-DF [@semob2026geoserver].
+:::
+
+Na @tbl-sobreposicao, a coluna "Encontros entre linhas" indica quantas vezes, somando todos os pontos de controle e todos os dias úteis, um ônibus de uma linha foi seguido por um ônibus da outra. A coluna "Sobrepostos" indica a parcela desses encontros em que os dois ônibus passaram com menos de 2 minutos de diferença, e a coluna "Esperado sem coordenação" indica a parcela que ocorreria se os horários das duas linhas fossem independentes.
+
+No sentido ida, rumo à Rodoviária, `r py$txt_sob_ida` dos encontros foram sobrepostos, contra `r py$txt_ref_ida` esperados sem coordenação, ou seja, `r py$txt_razao_ida` vez o valor de referência. No sentido volta, os valores foram de `r py$txt_sob_volta` e `r py$txt_ref_volta` (`r py$txt_razao_volta` vez). Nos dois sentidos, portanto, ônibus das duas linhas passam juntos pelo tronco com mais frequência do que a coincidência explicaria.
+
+A sobreposição também varia ao longo do tronco. No sentido ida, ela passa de `r py$txt_sob_inicio` dos encontros nos primeiros 5 km após a junção para `r py$txt_sob_fim` nos últimos 5 km, já próximos da Rodoviária. As linhas entram no tronco relativamente intercaladas e se aproximam ao longo do percurso compartilhado, comportamento compatível com o acoplamento previsto pelo modelo de Kuramoto: ao dividirem as mesmas paradas e o mesmo tráfego, os ônibus de uma linha passam a influenciar o andamento dos da outra.
+
+```{python}
+#| label: fig-sobreposicao-hora
+#| fig-cap: "Percentual de encontros sobrepostos entre as linhas 373.2 e 0.809 no tronco da EPNB, por hora do dia, em dias úteis, observado e esperado sem coordenação"
+#| results: hide
+#| echo: false
+
+# SOBREPOSIÇÃO AO LONGO DO DIA: % de encontros sobrepostos por hora,
+# observado x esperado sem coordenação (tabelas observado e referencia da chunk anterior)
+
+# 1. Percentual por sentido e hora
+por_hora = pd.DataFrame({
+    "obs": observado["sobreposto"] / observado["encontro"] * 100,
+    "ref": referencia["sobreposto"] / referencia["encontro"] * 100,
+    "encontros": observado["encontro"],
+}).reset_index()
+por_hora = por_hora[por_hora["encontros"] >= 20]   # horas com poucos encontros ficam em branco
+
+# 2. Gráfico: um painel por sentido, observado (azul) x sem coordenação (cinza tracejado)
+fig, axs = plt.subplots(1, 2, figsize=(6.3, 3), sharey=True)
+for ax, sentido in zip(axs, ["Ida", "Volta"]):
+    p = por_hora[por_hora["sentido"] == sentido].set_index("hora").reindex(range(24))
+    ax.plot(p.index, p["obs"], color="tab:blue", label="Observado")
+    ax.plot(p.index, p["ref"], color="gray", linestyle="--", label="Sem coordenação")
+    ax.set_title("Ida (rumo à Rodoviária)" if sentido == "Ida" else "Volta (rumo ao bairro)", fontsize=9)
+    ax.set_xticks([0, 6, 12, 18, 24])
+    ax.set_xlabel("Hora do dia")
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0f}"))
+axs[0].set_ylabel("Encontros sobrepostos (%)")
+axs[0].legend(loc="upper left", fontsize=8)
+
+# Salva a figura para a apresentação (presentations/)
+fig.savefig(f"{raiz}/outputs/figures/fig-sobreposicao-hora.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+::: fonte
+Fonte: elaborado pelos autores (2026), com base nos registros de GPS da frota [@semob2026gps] e nos itinerários do GeoServer da SEMOB-DF [@semob2026geoserver].
+:::
+
+A @fig-sobreposicao-hora mostra que a sobreposição não se distribui igualmente ao longo do dia e acompanha o sentido do movimento pendular. No sentido ida, rumo ao Plano Piloto, a proporção observada fica acima da esperada sem coordenação desde o pico da manhã até o início da tarde. No sentido volta, rumo a Samambaia e ao Recanto das Emas, o principal afastamento ocorre no início do pico da tarde, às 16 horas, quando cerca de um terço dos encontros entre as linhas é sobreposto, quase o dobro do esperado. Nos dois casos, a sobreposição é maior justamente no sentido e no horário de maior demanda, quando a regularidade do serviço no tronco mais importa para o passageiro.
+
+Esses resultados indicam que a programação das duas linhas não está coordenada no trecho em que elas se sobrepõem. Em vez de se intercalarem, ônibus da 373.2 e da 0.809 tendem a percorrer o tronco em sequência, o que concentra a oferta em alguns momentos e, como discutido na @sec-justificativa, aumenta a espera média dos passageiros mesmo sem alteração no número de ônibus [@osuna1972]. Uma coordenação dos horários de partida das duas linhas, de forma que seus ônibus entrem no tronco intercalados, poderia reduzir esse efeito sem aumentar a frota.
+
+
+```{python}
+#| label: salvar-valores
+#| include: false
+
+# Valores citados no texto, salvos para a apresentação (presentations/)
+valores = {
+    "registros": txt_total, "mantidos": txt_mantidos, "removidos": txt_removidos,
+    "n_linhas": n_linhas, "registros_fase": txt_fase_registros,
+    "r_medicoes": txt_r_janelas, "r_acima": txt_r_acima,
+    "tronco_ida": txt_tronco_ida, "tronco_volta": txt_tronco_volta, "n_pontos": txt_n_pontos,
+    "sob_ida": txt_sob_ida, "sob_volta": txt_sob_volta,
+    "ref_ida": txt_ref_ida, "ref_volta": txt_ref_volta,
+    "razao_ida": txt_razao_ida, "razao_volta": txt_razao_volta,
+    "sob_inicio": txt_sob_inicio, "sob_fim": txt_sob_fim,
+}
+pd.DataFrame({"nome": list(valores), "valor": [str(v) for v in valores.values()]}).to_csv(
+    f"{raiz}/outputs/tables/valores-texto.csv", index=False, encoding="utf-8")
+```
+
+# Conclusão {#sec-conclusao}
+
+Este trabalho investigou se a dinâmica dos ônibus de Brasília pode ser descrita como um fenômeno de sincronização, no sentido do modelo de osciladores acoplados de @kuramoto1984, e se essa sincronização ajuda a explicar a irregularidade do serviço percebida pelos passageiros. A análise partiu dos registros de GPS de nove linhas do Sistema de Transporte Público Coletivo do Distrito Federal, obtidos junto à SEMOB-DF por meio de um pedido pela Lei de Acesso à Informação [@brasil2011; @semob2026gps], referentes ao período de 17 a 31 de agosto de 2026.
+
+Boa parte do esforço do projeto esteve na preparação dos dados. Como o arquivo GTFS solicitado não foi enviado, a rede das nove linhas foi reconstruída a partir do GeoServer público da SEMOB-DF [@semob2026geoserver]: traçados oficiais, paradas, terminais e horários programados foram organizados no formato GTFS. Esse GTFS permitiu remover as posições registradas fora do itinerário, como os períodos na garagem, que correspondiam a `r py$txt_removidos` da base. Permitiu também transformar a posição de cada ônibus numa fase, isto é, num ângulo que indica em que ponto do ciclo da linha o veículo se encontra. Nesse processo, verificou-se ainda que o campo de sentido dos dados de GPS segue a convenção inversa à dos itinerários do GTFS, o que precisou ser corrigido para que a fase avançasse corretamente ao longo do tempo.
+
+Com as fases calculadas, o parâmetro de ordem $r$ mostrou que, na maior parte do dia, os ônibus de cada linha estão mais bem espaçados do que estariam ao acaso, sinal de que a programação cumpre parte de seu papel. O agrupamento, contudo, aparece em momentos específicos, como o início da operação e alguns períodos de pico, e o parâmetro superou a referência aleatória em `r py$txt_r_acima` das medições. Esse resultado é coerente com a interpretação de @saw2019bus, para quem o *bus bunching* é uma forma de sincronização que surge e se desfaz conforme as condições de operação.
+
+O resultado mais relevante veio da análise entre linhas. No tronco compartilhado pelas linhas 373.2 e 0.809 no corredor da EPNB, ônibus das duas linhas passaram juntos com mais frequência do que a coincidência explicaria: `r py$txt_razao_ida` vez o esperado sem coordenação no sentido ida e `r py$txt_razao_volta` vez no sentido volta. A sobreposição foi maior no sentido e no horário de maior demanda, chegando a quase o dobro do esperado no início do pico da tarde, rumo a Samambaia e ao Recanto das Emas. Além disso, cresceu ao longo do tronco, de `r py$txt_sob_inicio` para `r py$txt_sob_fim` dos encontros no sentido ida. Esse comportamento é compatível com um acoplamento entre as linhas: ao dividirem as mesmas vias e paradas, os ônibus de uma linha passam a influenciar o andamento dos da outra. Para o passageiro do corredor, isso significa ônibus chegando em sequência e esperas mais longas nos intervalos seguintes, um problema que poderia ser atenuado pela coordenação dos horários de partida das duas linhas, sem aumento de frota.
+
+O estudo tem limitações que precisam ser consideradas. O GeoServer da SEMOB-DF disponibiliza apenas os itinerários e horários vigentes na data da consulta, e quatro das nove linhas tiveram o itinerário alterado depois do período analisado. Os registros de GPS não identificam a viagem nem o número de passageiros, o que impede estimar diretamente o efeito da demanda sobre o acoplamento. Cada linha tem poucos ônibus em circulação simultânea que possuem rastreio, o que torna o parâmetro de ordem sensível ao acaso, razão pela qual todas as medidas foram comparadas com uma referência. Por fim, os resultados dependem de escolhas metodológicas, como a faixa de 100 m em torno dos traçados e o limite de 2 minutos para caracterizar a sobreposição, e a análise entre linhas foi aplicada a um único par.
+
+Entre os aprendizados, destaca-se que a disponibilidade e a qualidade dos dados públicos de transporte condicionam o que pode ser analisado: grande parte do trabalho consistiu em localizar, conferir e organizar informações dispersas antes de qualquer modelagem. Destaca-se também que um modelo da física, aplicado com cuidado e sempre comparado com o que seria esperado ao acaso, oferece uma linguagem precisa para descrever um problema cotidiano: a espera pelo ônibus.
+
+## Próximas etapas para o PI III
+
+O presente projeto concentrou-se no primeiro eixo da pesquisa, a sincronização dos ônibus. A continuação do trabalho no Projeto Integrador III pretende relacionar esses resultados à forma urbana e às condições socioeconômicas da população, de modo a responder à pergunta mais ampla que orienta o projeto: como a dinâmica dos ônibus e a forma da cidade se combinam para produzir desigualdades de acesso entre as regiões do Distrito Federal.
+
+### Forma urbana e imagens de satélite
+
+O arquiteto e urbanista Frederico de Holanda, professor da Universidade de Brasília, analisa a capital como um "espaço de exceção" [@holanda2002]: uma cidade cuja configuração rompe com os padrões das cidades tradicionais, com baixa densidade, grandes distâncias e separação entre o centro, onde se concentram empregos e serviços, e as áreas periféricas, onde vive a maior parte da população. Em estudo mais recente, o autor discute como essa configuração se traduz em mecanismos de inclusão e exclusão socioespacial [@holanda2020].
+
+Para testar essa tese com dados, propõe-se incorporar imagens de satélite e mapas de uso do solo, como as imagens Sentinel-2 e Landsat, as do satélite CBERS-4A, do INPE, as ortofotos do Geoportal do Distrito Federal e os mapas de cobertura do MapBiomas. Essas fontes permitem reconstituir onde e com que densidade a cidade cresceu nas últimas décadas e comparar essa expansão com a cobertura das linhas de ônibus. A hipótese é que as regiões mais distantes e de ocupação mais recente, como Samambaia e Recanto das Emas, atendidas pelo corredor da EPNB, dependem de longos trechos compartilhados até o Plano Piloto e, por isso, estão mais expostas aos efeitos da sincronização entre linhas identificados neste trabalho.
+
+### Censo demográfico e populações de baixa renda
+
+O segundo passo é cruzar os resultados de sincronização com dados socioeconômicos. O Censo Demográfico 2022, do IBGE, fornece população e renda em nível de setor censitário; a Pesquisa Distrital por Amostra de Domicílios (PDAD), do IPEDF, traz o perfil de cada região administrativa, incluindo o uso do transporte coletivo; e o Projeto Acesso a Oportunidades, do Ipea, estima a acessibilidade a empregos e serviços. A combinação dessas bases permitirá estimar quantas pessoas, e com que renda, são servidas por cada trecho analisado.
+
+Com isso, será possível transformar a irregularidade do serviço em tempo de espera adicional por passageiro e verificar se esse custo recai de forma desproporcional sobre a população de baixa renda, que mora mais longe do centro, depende mais do ônibus e tem menos alternativas de deslocamento. Esse cruzamento é o que permite passar de um diagnóstico operacional para uma discussão sobre equidade no acesso à cidade.
+
+### Ampliação do estudo de sincronização
+
+O terceiro passo é ampliar a análise de sincronização. Os mesmos procedimentos aplicados ao corredor da EPNB podem ser estendidos aos demais pares de linhas do estudo, como o tronco do BRT Sul (2201 e 2301), a EPTG (0.385 e 0.306) e a sobreposição entre a circular 106.2 e as circulares 0.114 e 0.116, e, depois, a outras linhas do Distrito Federal. Para isso, será necessário obter o histórico dos itinerários e horários vigentes no período dos dados de GPS, por meio de novo pedido de acesso à informação, e ampliar o período analisado, preferencialmente com a coleta contínua das posições disponibilizadas em tempo real pela SEMOB-DF.
+
+Do ponto de vista do modelo, a próxima etapa é estimar diretamente os parâmetros do modelo de Kuramoto, como o ritmo natural de cada ônibus e a força de acoplamento entre eles, e verificar se o acoplamento aumenta nos horários de maior demanda. Com o modelo calibrado, será possível simular intervenções, como a coordenação dos horários de partida de linhas que compartilham um tronco ou a retenção de ônibus adiantados em pontos de controle, e estimar seu efeito sobre o tempo de espera. Por fim, a análise pode ser estendida aos pontos de integração, onde a sincronização entre linhas diferentes é desejável, pois reduz a espera de quem faz baldeação.
+
+# Referências {.pos}
+
+::: {#refs}
+:::
+
+# Apêndice A – Código-fonte principal {.pos}
+
+O código-fonte completo da análise está nas células de código deste documento, no arquivo `kuramoto.qmd`. Os dados utilizados estão na pasta `data/`: os registros de GPS tratados (`data/processed/posicoes_limpas.parquet`) e os arquivos do GTFS das nove linhas, em `data/raw/*.txt`.
+
+Repositório da pesquisa, com o pedido de acesso à informação e o tratamento inicial dos dados de GPS: <https://github.com/pedromnzc/brasilia-transit-equity>.
