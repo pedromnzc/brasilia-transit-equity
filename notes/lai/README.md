@@ -83,7 +83,7 @@ A SEMOB enviou só os registros de GPS, em CSV, por link para download. O despac
 
 ### Conferência do CSV
 
-Arquivo `data/raw/posicoesLai.csv` (274 MB), conferido em 04/11/2026.
+Arquivo `data/raw/csv/posicoesLai.csv` (274 MB), conferido em 04/11/2026.
 
 | Verificação | Resultado |
 |---|---|
@@ -102,7 +102,7 @@ Descrição enviada pela SEMOB: veículo, linha, posição, sentido (`1` = ida, 
 
 ### Alternativa ao GTFS
 
-A SEMOB não publica GTFS no site nem no portal de dados abertos, e o DF não aparece na [Mobility Database](https://mobilitydatabase.org).
+A SEMOB não publica GTFS no site nem no portal de dados abertos, e o DF não aparece na [Mobility Database](https://mobilitydatabase.org). Por isso, o GTFS das nove linhas foi montado a partir do GeoServer público da SEMOB-DF, consultado em 01/12/2026 (veja `data/README.md`).
 
 ## Histórico
 
@@ -118,10 +118,10 @@ A SEMOB não publica GTFS no site nem no portal de dados abertos, e o DF não ap
 - `Despacho_218014831.pdf`: despacho da SEMOB com o encaminhamento da resposta.
 - `Envio_Dados.txt`: mensagem da SEMOB com o link para os dados (link e e-mail tarjados).
 
-Os dados brutos de GPS não são versionados neste repositório por causa do tamanho. Eles ficam em `data/raw/`, que está no `.gitignore`.
+Os dados brutos de GPS não são versionados neste repositório por causa do tamanho. Eles ficam em `data/raw/csv/`, que está no `.gitignore`.
 
 ## Próximos passos
 
 - [x] Acompanhar o pedido no Participa DF até o prazo.
 - [x] Conferir se vieram os três itens e a periodicidade do GPS.
-- [ ] Corrigir o deslocamento de colunas da linha 0.385 no tratamento dos dados.
+- [x] Corrigir o deslocamento de colunas da linha 0.385 no tratamento dos dados (feito em `scripts/etl/etl.qmd`).
