@@ -20,10 +20,12 @@ _freeze/
 data/**
 !data/**/
 !data/**/.gitkeep
+!data/README.md
 
 # --- Saídas ---
 outputs/**
 !outputs/**/
 !outputs/render/.gitkeep
+!outputs/README.md
 /.quarto/
 **/*.quarto_ipynb
